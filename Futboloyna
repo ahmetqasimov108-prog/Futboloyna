@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Futbol Oyunu</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background-color: #1a1a1a;
+            font-family: Arial, sans-serif;
+            touch-action: none;
+        }
+        #scoreBoard {
+            position: absolute;
+            top: 10px;
+            width: 100%;
+            text-align: center;
+            color: white;
+            font-size: 20px;
+            font-weight: bold;
+            z-index: 10;
+            pointer-events: none;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            background-color: #2e8b57;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="scoreBoard">Mavi: <span id="blueScore">1</span> - Kırmızı: <span id="redScore">0</span></div>
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        let blueScore = 1;
+        let redScore = 0;
+        let goalState = false; // Gol atıldı mı?
+        let goalTimer = 0; // Bekleme süresi
+
+        function resizeCanvas() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resizeCanvas);
+        resizeCanvas();
+
+        // Kale Boyutları
+        const goalWidth = 140;
+
+        // BAŞLANGIÇ POZİSYONLARI
+        const startP1Y = canvas.height - 100;
+        const startP2Y = 100;
+
+        // Oyuncular ve Top
+        const p1 = { x: canvas.width / 4, y: startP1Y, radius: 20, color: '#3498db', speed: 3.5 }; // Hız düşürüldü
+        const p2 = { x: (canvas.width / 4) * 3, y: startP2Y, radius: 20, color: '#e74c3c', speed: 3.5 }; // Hız düşürüldü
+        const ball = { x: canvas.width / 2, y: canvas.height / 2, radius: 12, color: 'white', vx: 0, vy: 0 };
+
+        // Joystick Verileri
+        const joy1 = { baseC: { x: 80, y: canvas.height - 80 }, currC: { x: 80, y: canvas.height - 80 }, active: false, touchId: null };
+        const joy2 = { baseC: { x: canvas.width - 80, y: canvas.height - 80 }, currC: { x: canvas.width - 80, y: canvas.height - 80 }, active: false, touchId: null };
+
+        // Dokunmatik Takip
+        window.addEventListener('touchstart', e => {
+            if (goalState) return; // Gol beklemesinde kontrolleri devre dışı bırak
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                let t = e.changedTouches[i];
+                if (t.clientX < canvas.width / 2 && !joy1.active) {
+                    joy1.active = true;
+                    joy1.touchId = t.identifier;
+                    joy1.baseC = { x: t.clientX, y: t.clientY };
+                    joy1.currC = { x: t.clientX, y: t.clientY };
+                } else if (t.clientX >= canvas.width / 2 && !joy2.active) {
+                    joy2.active = true;
+                    joy2.touchId = t.identifier;
+                    joy2.baseC = { x: t.clientX, y: t.clientY };
+                    joy2.currC = { x: t.clientX, y: t.clientY };
+                }
+            }
+        });
+
+        window.addEventListener('touchmove', e => {
+            if (goalState) return;
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                let t = e.changedTouches[i];
+                if (joy1.active && t.identifier === joy1.touchId) {
+                    joy1.currC = { x: t.clientX, y: t.clientY };
+                }
+                if (joy2.active && t.identifier === joy2.touchId) {
+                    joy2.currC = { x: t.clientX, y: t.clientY };
+                }
+            }
+        });
+
+        const handleTouchEnd = e => {
+            for (let i = 0; i < e.changedTouches.length; i++) {
+                let t = e.changedTouches[i];
+                if (joy1.active && t.identifier === joy1.touchId) joy1.active = false;
+                if (joy2.active && t.identifier === joy2.touchId) joy2.active = false;
+            }
+        };
+        window.addEventListener('touchend', handleTouchEnd);
+        window.addEventListener('touchcancel', handleTouchEnd);
+
+        // Saha Resetleme ve Durdurma
+        function resetAfterGoal() {
+            ball.x = canvas.width / 2;
+            ball.y = canvas.height / 2;
+            ball.vx = 0;
+            ball.vy = 0;
+            
+            // Oyuncular başlangıç noktasına
+            p1.x = canvas.width / 4;
+            p1.y = startP1Y;
+            p2.x = (canvas.width / 4) * 3;
+            p2.y = startP2Y;
+            
+            // Joystickleri sıfırla
+            joy1.active = false;
+            joy2.active = false;
+            
+            // Durdurma durumunu başlat
+            goalState = true;
+            goalTimer = 180; // Yaklaşık 3 saniye durdurma (60fps * 3)
+        }
+
+        function update() {
+            // Gol bekleme süresi
+            if (goalState) {
+                goalTimer--;
+                if (goalTimer <= 0) {
+                    goalState = false;
+                }
+                return; // Durdurma durumunda update'in geri kalanını çalıştırma
+            }
+
+            // Joystick Mavi (P1) Hareket
+            if (joy1.active) {
+                let dx = joy1.currC.x - joy1.baseC.x;
+                let dy = joy1.currC.y - joy1.baseC.y;
+                let dist = Math.hypot(dx, dy);
+                if (dist > 5) {
+                    p1.x += (dx / dist) * p1.speed;
+                    p1.y += (dy / dist) * p1.speed;
+                }
+            }
+
+            // Joystick Kırmızı (P2) Hareket
+            if (joy2.active) {
+                let dx = joy2.currC.x - joy2.baseC.x;
+                let dy = joy2.currC.y - joy2.baseC.y;
+                let dist = Math.hypot(dx, dy);
+                if (dist > 5) {
+                    p2.x += (dx / dist) * p2.speed;
+                    p2.y += (dy / dist) * p2.speed;
+                }
+            }
+
+            // Saha Sınırları (Oyuncular)
+            p1.x = Math.max(p1.radius, Math.min(canvas.width - p1.radius, p1.x));
+            p1.y = Math.max(p1.radius, Math.min(canvas.height - p1.radius, p1.y));
+            p2.x = Math.max(p2.radius, Math.min(canvas.width - p2.radius, p2.x));
+            p2.y = Math.max(p2.radius, Math.min(canvas.height - p2.radius, p2.y));
+
+            // Top Hareketi & Yavaşlama
+            ball.x += ball.vx;
+            ball.y += ball.vy;
+            ball.vx *= 0.98;
+            ball.vy *= 0.98;
+
+            // Oyuncu-Top Çarpışması
+            [p1, p2].forEach(p => {
+                let dx = ball.x - p.x;
+                let dy = ball.y - p.y;
+                let dist = Math.hypot(dx, dy);
+                if (dist < p.radius + ball.radius) {
+                    ball.vx = (dx / dist) * 7;
+                    ball.vy = (dy / dist) * 7;
+                }
+            });
+
+            // Sol ve Sağ Duvarlar
+            if (ball.x - ball.radius < 10 || ball.x + ball.radius > canvas.width - 10) ball.vx *= -1;
+
+            // Üst & Alt Duvar / Kale Kontrolü
+            let goalMinX = (canvas.width - goalWidth) / 2;
+            let goalMaxX = (canvas.width + goalWidth) / 2;
+
+            // Üst Kale (Kırmızı Kale - Mavi Gol Atar)
+            if (ball.y - ball.radius <= 10) {
+                if (ball.x >= goalMinX && ball.x <= goalMaxX) {
+                    blueScore++;
+                    document.getElementById('blueScore').innerText = blueScore;
+                    resetAfterGoal();
+                } else {
+                    ball.vy *= -1;
+                }
+            }
+
+            // Alt Kale (Mavi Kale - Kırmızı Gol Atar)
+            if (ball.y + ball.radius >= canvas.height - 10) {
+                if (ball.x >= goalMinX && ball.x <= goalMaxX) {
+                    redScore++;
+                    document.getElementById('redScore').innerText = redScore;
+                    resetAfterGoal();
+                } else {
+                    ball.vy *= -1;
+                }
+            }
+        }
+
+        function drawJoystick(joy, color) {
+            if (!joy.active) return;
+            ctx.save();
+            ctx.globalAlpha = 0.4;
+            // Taban Daire
+            ctx.beginPath();
+            ctx.arc(joy.baseC.x, joy.baseC.y, 45, 0, Math.PI * 2);
+            ctx.fillStyle = 'white';
+            ctx.fill();
+            // Topuz
+            ctx.beginPath();
+            ctx.arc(joy.currC.x, joy.currC.y, 25, 0, Math.PI * 2);
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.restore();
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            let goalMinX = (canvas.width - goalWidth) / 2;
+
+            // Saha Çizimi
+            ctx.strokeStyle = "white";
+            ctx.lineWidth = 4;
+            ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
+
+            // Orta Çizgi
+            ctx.beginPath();
+            ctx.moveTo(10, canvas.height / 2);
+            ctx.lineTo(canvas.width - 10, canvas.height / 2);
+            ctx.stroke();
+
+            // Orta Daire
+            ctx.beginPath();
+            ctx.arc(canvas.width / 2, canvas.height / 2, 45, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // Üst Kale (Kırmızı)
+            ctx.fillStyle = "rgba(231, 76, 60, 0.5)";
+            ctx.fillRect(goalMinX, 10, goalWidth, 15);
+            ctx.strokeRect(goalMinX, 10, goalWidth, 15);
+
+            // Alt Kale (Mavi)
+            ctx.fillStyle = "rgba(52, 152, 219, 0.5)";
+            ctx.fillRect(goalMinX, canvas.height - 25, goalWidth, 15);
+            ctx.strokeRect(goalMinX, canvas.height - 25, goalWidth, 15);
+
+            // Oyuncular
+            ctx.beginPath();
+            ctx.arc(p1.x, p1.y, p1.radius, 0, Math.PI * 2);
+            ctx.fillStyle = p1.color;
+            ctx.fill();
+
+            ctx.beginPath();
+            ctx.arc(p2.x, p2.y, p2.radius, 0, Math.PI * 2);
+            ctx.fillStyle = p2.color;
+            ctx.fill();
+
+            // Top
+            ctx.beginPath();
+            ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+            ctx.fillStyle = ball.color;
+            ctx.fill();
+
+            // Joystickler (Bekleme durumunda çizme)
+            if (!goalState) {
+                drawJoystick(joy1, p1.color);
+                drawJoystick(joy2, p2.color);
+            } else {
+                // "GOL!" Yazısı
+                ctx.save();
+                ctx.fillStyle = "white";
+                ctx.font = "48px Bold Arial";
+                ctx.textAlign = "center";
+                ctx.fillText("GOL! BEKLENİYOR...", canvas.width / 2, canvas.height / 2 + 70);
+                
+                // Oyuncuların etrafına kırmızı daire (Durdurma vurgusu)
+                ctx.beginPath();
+                ctx.arc(p1.x, p1.y, p1.radius + 10, 0, Math.PI * 2);
+                ctx.arc(p2.x, p2.y, p2.radius + 10, 0, Math.PI * 2);
+                ctx.strokeStyle = "red";
+                ctx.lineWidth = 3;
+                ctx.stroke();
+                ctx.restore();
+            }
+        }
+
+        function loop() {
+            update();
+            draw();
+            requestAnimationFrame(loop);
+        }
+
+        loop();
+    </script>
+</body>
+</html>
